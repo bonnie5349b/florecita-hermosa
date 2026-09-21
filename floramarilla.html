@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dibujo en Vivo - Flores Amarillas</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: radial-gradient(circle at center, #1e293b, #0f172a);
+            font-family: 'Inter', sans-serif;
+            color: white;
+        }
+        #canvas-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        canvas {
+            display: block;
+        }
+        #ui-layer {
+            position: absolute;
+            bottom: 20px;
+            width: 100%;
+            display: flex;
+            justify-content: center;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 2s ease-in-out;
+        }
+        button {
+            pointer-events: auto;
+            background: rgba(234, 179, 8, 0.2);
+            border: 1px solid rgba(234, 179, 8, 0.5);
+            color: #fef08a;
+            padding: 10px 24px;
+            border-radius: 9999px;
+            font-weight: 600;
+            letter-spacing: 1px;
+            text-transform: uppercase;
+            cursor: pointer;
+            transition: all 0.3s;
+            backdrop-filter: blur(4px);
+        }
+        button:hover {
+            background: rgba(234, 179, 8, 0.4);
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(234, 179, 8, 0.3);
+        }
+    </style>
+</head>
+<body>
+    <div id="canvas-container">
+        <canvas id="bouquetCanvas"></canvas>
+    </div>
+    
+    <div id="ui-layer">
+        <button onclick="startAnimation()">Volver a Dibujar</button>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('bouquetCanvas');
+        const ctx = canvas.getContext('2d');
+        const uiLayer = document.getElementById('ui-layer');
+        
+        let width, height;
+        let flowers = [];
+        let animationStartTime = 0;
+        let animationFrameId;
+        let isAnimating = false;
+
+        // Constants for animation timing (in seconds)
+        const TIMING = {
+            stemDuration: 2.0,
+            leafDelay: 1.0,
+            leafDuration: 1.5,
+            petalDelay: 2.5,
+            petalDuration: 2.0,
+            centerDelay: 4.0,
+            centerDuration: 1.0,
+            fillDelay: 5.0,
+            fillDuration: 2.5,
+            uiRevealDelay: 8.0
+        };
+
+        function resizeCanvas() {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = width;
+            canvas.height = height;
+            if (!isAnimating && flowers.length === 0) {
+                startAnimation();
+            }
+        }
+        window.addEventListener('resize', () => {
+            // Re-initialize only if significantly resized to prevent mobile scroll glitches
+            if (Math.abs(width - window.innerWidth) > 50 || Math.abs(height - window.innerHeight) > 50) {
+                resizeCanvas();
+                startAnimation();
+            }
+        });
+
+        // Evaluate quadratic bezier at time t (0 to 1)
+        function getQBezierValue(t, p1, p2, p3) {
+            let mt = 1 - t;
+            return mt * mt * p1 + 2 * mt * t * p2 + t * t * p3;
+        }
+
+        // Derivative of quadratic bezier for tangents (angles)
+        function getQBezierDerivative(t, p1, p2, p3) {
+            return 2 * (1 - t) * (p2 - p1) + 2 * t * (p3 - p2);
+        }
+
+        // Easing functions for smooth drawing
+        function easeOutCubic(x) {
+            return 1 - Math.pow(1 - x, 3);
+        }
+        function easeInOutQuad(x) {
+            return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
+        }
+        function clamp(val, min, max) {
+            return Math.min(Math.max(val, min), max);
+        }
+
+        // Helper to setup line tracing effect
+        function setTrace(context, length, progress) {
+            if (progress >= 1) {
+                context.setLineDash([]);
+                return;
+            }
+            context.setLineDash([length, length]);
+            context.lineDashOffset = length * (1 - progress);
+        }
+
+        // Generate a single petal path centered at (0,0) pointing up
+        function createPetalPath(petalLength, petalWidth) {
+            let p = new Path2D();
+            p.moveTo(0, 0);
+            p.bezierCurveTo(petalWidth, -petalLength / 3, petalWidth * 0.8, -petalLength, 0, -petalLength);
+            p.bezierCurveTo(-petalWidth * 0.8, -petalLength, -petalWidth, -petalLength / 3, 0, 0);
+            return p;
+        }
+
+        // Generate a leaf path
+        function createLeafPath(leafLength, leafWidth) {
+            let p = new Path2D();
+            p.moveTo(0, 0);
+            p.quadraticCurveTo(leafWidth, -leafLength / 2, 0, -leafLength);
+            p.quadraticCurveTo(-leafWidth, -leafLength / 2, 0, 0);
+            return p;
+        }
+
+        function generateBouquet() {
+            flowers = [];
+            const numFlowers = 7 + Math.floor(Math.random() * 4); // 7 to 10 flowers
+            
+            const baseX = width / 2;
+            const baseY = height + 50; // Start slightly below screen
+
+            for (let i = 0; i < numFlowers; i++) {
+                // Calculate target position for the flower head
+                let targetX, targetY;
+                
+                // Distribute in an arc/bouquet shape
+                let angleOffset = (i / (numFlowers - 1)) - 0.5; // -0.5 to 0.5
+                let spread = Math.min(width * 0.8, 600);
+                
+                targetX = baseX + angleOffset * spread + (Math.random() * 60 - 30);
+                targetY = height * (0.2 + Math.random() * 0.35); // Upper 20-55% of screen
+                
+                // Control points for curving stems
+                let cpX = baseX + (targetX - baseX) * 0.5 + (Math.random() * 200 - 100);
+                let cpY = baseY - (baseY - targetY) * 0.5 + (Math.random() * 100 - 50);
+
+                // Create Stem Path
+                let stemPath = new Path2D();
+                stemPath.moveTo(baseX, baseY);
+                stemPath.quadraticCurveTo(cpX, cpY, targetX, targetY);
+                let approxStemLength = Math.hypot(targetX - baseX, targetY - baseY) * 1.5;
+
+                // Create Petals
+                let petals = [];
+                let numPetals = 16 + Math.floor(Math.random() * 8); // 16 to 23 petals
+                let basePetalLength = Math.min(width, height) * (0.08 + Math.random() * 0.04);
+                
+                // Add two layers of petals for depth
+                for (let layer = 0; layer < 2; layer++) {
+                    let layerPetals = layer === 0 ? numPetals : numPetals - 4;
+                    let layerLength = layer === 0 ? basePetalLength : basePetalLength * 0.75;
+                    
+                    for (let j = 0; j < layerPetals; j++) {
+                        let angle = (j / layerPetals) * Math.PI * 2 + (Math.random() * 0.1);
+                        if (layer === 1) angle += Math.PI / layerPetals; // Offset second layer
+                        
+                        let pLength = layerLength * (0.8 + Math.random() * 0.4);
+                        let pWidth = pLength * (0.25 + Math.random() * 0.1);
+                        
+                        petals.push({
+                            path: createPetalPath(pLength, pWidth),
+                            length: pLength * 3, // Safe dash length
+                            angle: angle,
+                            layer: layer
+                        });
+                    }
+                }
+
+                // Create Leaves along the stem
+                let leaves = [];
+                let numLeaves = 2 + Math.floor(Math.random() * 3);
+                for (let j = 0; j < numLeaves; j++) {
+                    let t = 0.3 + (j * 0.2) + (Math.random() * 0.1); // Positions along the stem (0.3 to 0.8)
+                    if (t > 0.9) continue;
+                    
+                    let leafX = getQBezierValue(t, baseX, cpX, targetX);
+                    let leafY = getQBezierValue(t, baseY, cpY, targetY);
+                    
+                    let dx = getQBezierDerivative(t, baseX, cpX, targetX);
+                    let dy = getQBezierDerivative(t, baseY, cpY, targetY);
+                    let stemAngle = Math.atan2(dy, dx);
+                    
+                    // Leaf points outwards from stem
+                    let side = Math.random() > 0.5 ? 1 : -1;
+                    let leafAngle = stemAngle + side * (Math.PI / 3 + Math.random() * 0.4);
+                    
+                    let lLength = basePetalLength * (1.2 + Math.random() * 0.5);
+                    let lWidth = lLength * 0.4;
+                    
+                    leaves.push({
+                        path: createLeafPath(lLength, lWidth),
+                        length: lLength * 3,
+                        x: leafX,
+                        y: leafY,
+                        angle: leafAngle
+                    });
+                }
+
+                // Create Center
+                let centerRadius = basePetalLength * 0.25;
+                let centerPath = new Path2D();
+                centerPath.arc(0, 0, centerRadius, 0, Math.PI * 2);
+
+                flowers.push({
+                    delay: i * 0.2, // Stagger animations
+                    stem: { path: stemPath, length: approxStemLength },
+                    petals: petals,
+                    leaves: leaves,
+                    center: { path: centerPath, length: centerRadius * 7 },
+                    x: targetX,
+                    y: targetY
+                });
+            }
+        }
+
+        function draw(timestamp) {
+            if (!animationStartTime) animationStartTime = timestamp;
+            let elapsedSeconds = (timestamp - animationStartTime) / 1000;
+            
+            ctx.clearRect(0, 0, width, height);
+            
+            // Set styles for tracing (outlines)
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+
+            let allFinished = true;
+
+            flowers.forEach(flower => {
+                let localTime = Math.max(0, elapsedSeconds - flower.delay);
+
+                // --- 1. STEMS ---
+                let stemProg = clamp(localTime / TIMING.stemDuration, 0, 1);
+                stemProg = easeOutCubic(stemProg);
+                
+                ctx.lineWidth = 4;
+                ctx.strokeStyle = 'rgba(74, 222, 128, 0.8)'; // Bright neon green for tracing
+                
+                if (stemProg > 0) {
+                    ctx.save();
+                    setTrace(ctx, flower.stem.length, stemProg);
+                    ctx.stroke(flower.stem.path);
+                    ctx.restore();
+                }
+
+                // --- 2. LEAVES ---
+                let leafTime = Math.max(0, localTime - TIMING.leafDelay);
+                let leafProg = clamp(leafTime / TIMING.leafDuration, 0, 1);
+                leafProg = easeOutCubic(leafProg);
+
+                if (leafProg > 0) {
+                    ctx.strokeStyle = 'rgba(74, 222, 128, 0.7)';
+                    ctx.lineWidth = 2;
+                    flower.leaves.forEach(leaf => {
+                        ctx.save();
+                        ctx.translate(leaf.x, leaf.y);
+                        ctx.rotate(leaf.angle);
+                        setTrace(ctx, leaf.length, leafProg);
+                        ctx.stroke(leaf.path);
+                        ctx.restore();
+                    });
+                }
+
+                // --- 3. PETALS ---
+                let petalTime = Math.max(0, localTime - TIMING.petalDelay);
+                let petalProg = clamp(petalTime / TIMING.petalDuration, 0, 1);
+                petalProg = easeOutCubic(petalProg);
+
+                if (petalProg > 0) {
+                    ctx.lineWidth = 2;
+                    ctx.strokeStyle = 'rgba(253, 224, 71, 0.9)'; // Bright yellow outline
+                    flower.petals.forEach(petal => {
+                        ctx.save();
+                        ctx.translate(flower.x, flower.y);
+                        ctx.rotate(petal.angle);
+                        // Stagger the layers slightly
+                        let layerProg = clamp(petalProg * 1.2 - (petal.layer * 0.2), 0, 1);
+                        setTrace(ctx, petal.length, layerProg);
+                        ctx.stroke(petal.path);
+                        ctx.restore();
+                    });
+                }
+
+                // --- 4. CENTER ---
+                let centerTime = Math.max(0, localTime - TIMING.centerDelay);
+                let centerProg = clamp(centerTime / TIMING.centerDuration, 0, 1);
+                
+                if (centerProg > 0) {
+                    ctx.lineWidth = 2;
+                    ctx.strokeStyle = 'rgba(120, 53, 15, 0.8)'; // Dark amber outline
+                    ctx.save();
+                    ctx.translate(flower.x, flower.y);
+                    setTrace(ctx, flower.center.length, centerProg);
+                    ctx.stroke(flower.center.path);
+                    ctx.restore();
+                }
+
+                // --- 5. COLOR FILLS (Fade In) ---
+                let fillTime = Math.max(0, localTime - TIMING.fillDelay);
+                let fillProg = clamp(fillTime / TIMING.fillDuration, 0, 1);
+                fillProg = easeInOutQuad(fillProg);
+
+                if (fillProg > 0) {
+                    // Stems & Leaves Fill
+                    ctx.strokeStyle = `rgba(22, 101, 52, ${fillProg})`; // Deep green solid
+                    ctx.lineWidth = 5;
+                    ctx.stroke(flower.stem.path);
+
+                    ctx.fillStyle = `rgba(34, 197, 94, ${fillProg * 0.9})`; // Leaf solid
+                    flower.leaves.forEach(leaf => {
+                        ctx.save();
+                        ctx.translate(leaf.x, leaf.y);
+                        ctx.rotate(leaf.angle);
+                        ctx.fill(leaf.path);
+                        ctx.restore();
+                    });
+
+                    // Petals Fill
+                    flower.petals.forEach(petal => {
+                        ctx.save();
+                        ctx.translate(flower.x, flower.y);
+                        ctx.rotate(petal.angle);
+                        
+                        // Outer petals slightly darker, inner petals brighter
+                        if (petal.layer === 0) {
+                            ctx.fillStyle = `rgba(234, 179, 8, ${fillProg})`; // Golden yellow
+                        } else {
+                            ctx.fillStyle = `rgba(250, 204, 21, ${fillProg})`; // Bright yellow
+                        }
+                        
+                        // Add soft glow
+                        ctx.shadowColor = 'rgba(234, 179, 8, 0.4)';
+                        ctx.shadowBlur = 10 * fillProg;
+                        
+                        ctx.fill(petal.path);
+                        
+                        // Internal petal texture line
+                        ctx.strokeStyle = `rgba(202, 138, 4, ${fillProg * 0.5})`;
+                        ctx.lineWidth = 1;
+                        ctx.shadowBlur = 0;
+                        ctx.beginPath();
+                        ctx.moveTo(0, 0);
+                        ctx.lineTo(0, -petal.length/3); // approx length
+                        ctx.stroke();
+                        
+                        ctx.restore();
+                    });
+
+                    // Center Fill
+                    ctx.save();
+                    ctx.translate(flower.x, flower.y);
+                    // Radial gradient for center
+                    let grad = ctx.createRadialGradient(0, 0, 0, 0, 0, flower.center.length/7);
+                    grad.addColorStop(0, `rgba(146, 64, 14, ${fillProg})`);
+                    grad.addColorStop(1, `rgba(69, 26, 3, ${fillProg})`);
+                    ctx.fillStyle = grad;
+                    ctx.fill(flower.center.path);
+                    
+                    // Draw little seeds
+                    ctx.fillStyle = `rgba(251, 191, 36, ${fillProg * 0.8})`;
+                    let numSeeds = 20;
+                    let maxRadius = flower.center.length/7 * 0.8;
+                    for(let s=0; s<numSeeds; s++) {
+                        let sa = (s / numSeeds) * Math.PI * 2 * 3.6; // spiral
+                        let sr = (s / numSeeds) * maxRadius;
+                        ctx.beginPath();
+                        ctx.arc(Math.cos(sa)*sr, Math.sin(sa)*sr, 1.5, 0, Math.PI*2);
+                        ctx.fill();
+                    }
+                    ctx.restore();
+                }
+
+                if (fillProg < 1) {
+                    allFinished = false;
+                }
+            });
+
+            // Show UI Button after animation is mostly done
+            if (elapsedSeconds > TIMING.uiRevealDelay) {
+                uiLayer.style.opacity = '1';
+                uiLayer.style.pointerEvents = 'auto';
+            }
+
+            if (!allFinished || elapsedSeconds < TIMING.uiRevealDelay + 1) {
+                animationFrameId = requestAnimationFrame(draw);
+            } else {
+                isAnimating = false;
+                // Add a very subtle continuous sway effect later if desired, 
+                // for now we stop to save battery since drawing is done.
+            }
+        }
+
+        function startAnimation() {
+            if (animationFrameId) cancelAnimationFrame(animationFrameId);
+            uiLayer.style.opacity = '0';
+            uiLayer.style.pointerEvents = 'none';
+            generateBouquet();
+            animationStartTime = 0;
+            isAnimating = true;
+            animationFrameId = requestAnimationFrame(draw);
+        }
+
+        // Initialize on load
+        window.onload = () => {
+            resizeCanvas(); // This calls startAnimation internally
+        };
+    </script>
+</body>
+</html>
